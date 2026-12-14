@@ -2,17 +2,38 @@
     <head>
         <title>AtariScreen.js README</title>
         <link rel="stylesheet" type="text/css" href="extras/main.css" />
-        <script src="AtariScreen-es6.mini.js" language="Javascript" type="text/javascript" ></script>
+        <script src="es6-js/AtariScreen-es6.mini.js" language="Javascript" type="text/javascript" ></script>
         <script src="extras/demo.js" language="Javascript" type="text/javascript" ></script>
     </head>
     <body onload="initTest();">
         <div id="header">
             <h1>AtariScreen</h1>
             <p><strong>A Javascript and HTML5 library for emulating the bit plane screen of an Atari 16/24 bit computer.</strong></p>
-            <p><em>Current version: <strong>v0.5 (2023-05-08)</strong></em></p>
+            <p><em>Current version: <strong>v0.6 (2026-12-14)</strong></em></p>
         </div>
         <h2>Updates</h2>
-        <h3>v0.5 (2015-02-20)</h3>
+        <h3>v0.6 (2026-12-14)</h3>
+        <p>Applies to both the ES6 and pure-js versions.</p>
+        <ul>
+            <li><strong>Faster display</strong>: <i>Display()</i> is roughly 3-4x faster. The canvas is no longer resized and cleared every frame, the image buffer is reused, each pixel is written as a single 32 bit value, and each graphics mode has its own bit plane decoding loop.</li>
+            <li><strong>Colour cycling rewritten</strong>: all cycles share one <i>requestAnimationFrame</i> loop, so the screen is redrawn at most once per frame.</li>
+            <li>Bug fixes:
+                <ul>
+                    <li><i>StopCycle</i> no longer throws a <i>ReferenceError</i> (ES6), and no longer breaks the <i>pixel_palette</i> property (pure-js).</li>
+                    <li>Cycling methods no longer crash on pictures without colour cycling info, or with invalid cycle ids. They return <i>false</i> / <i>-1</i> instead.</li>
+                    <li>Cycling now starts from the correct position (<i>left_colour</i>, not 0).</li>
+                    <li>Running more than one cycle at once works: starting a second cycle no longer saves an already-cycled palette, and stopping a cycle only restores its own colour range.</li>
+                    <li>Calling <i>StartCycleAnimation</i> twice no longer leaks a timer that can't be stopped. It also calls <i>StartCycle</i> itself if needed.</li>
+                    <li>Loading a picture or changing mode stops any running cycling, and clears the old cycle info if the new picture has none.</li>
+                    <li>Removed the ES6 getters/setters that would have recursed infinitely.</li>
+                    <li>pure-js: <i>cycles</i> now reflects cycle info loaded from a file (previously it went stale).</li>
+                    <li>Corrupt or truncated compressed pictures throw a <i>RangeError</i> instead of reading past the end of the data.</li>
+                </ul>
+            </li>
+            <li><strong>Breaking change (pure-js only)</strong>: <i>width</i>, <i>height</i>, <i>planes</i>, <i>mode</i> and <i>ready</i> are now properties rather than functions (eg <i>screen.width</i> instead of <i>screen.width()</i>), matching the ES6 version.</li>
+            <li>Minified files are now built with <a target="_blank" href="https://terser.org">Terser</a>.</li>
+        </ul>
+        <h3>v0.5 (2023-05-08)</h3>
         <ul>
             <li>8 years later (!), I've refactored the library in ES6 javascript, which, according to <a target="_blank" href="https://caniuse.com/es6">CanIUse</a>, works on 98.4% of web browsers. The original version is now in the folder <i>pure-js</i>.</li>
         </ul>
@@ -272,8 +293,12 @@
         <hr />
         <h2>Files</h2>
         <ul>
-            <li><strong>AtariScreen.mini.js</strong> - minified version of AtariScreen. This is best version to use for websites.</li>
-            <li><strong>AtariScreen.js</strong> - the full source code for AtariScreen. Use this if you're wanting to hack around with the code.</li>
+            <li><strong>es6-js/AtariScreen-es6.mini.js</strong> - minified version of the ES6 Javascript version of AtariScreen. This is best version to use for websites.</li>
+            <li><strong>es6-js/AtariScreen-es6.js</strong> - ES6 Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.</li>
+            <li><strong>pure-js/AtariScreen-purejs.mini.js</strong> - minified version of the pure Javascript version of AtariScreen, for older browsers.</li>
+            <li><strong>pure-js/AtariScreen-purejs.js</strong> - the full source code for the pure Javascript version of AtariScreen.</li>
+            <li><strong>package.json</strong> - build script for the minified files.</li>
+            <li><strong>README.md</strong> - this documentation in Markdown format.</li>
             <li><strong>readme.html</strong> - this file!</li>
             <li><strong>extras/demo.js</strong> - source code for the demo at the bottom of this page</li>
             <li><strong>extras/main.css</strong> - CSS file for this page</li>
@@ -283,7 +308,7 @@
         <hr />
         <h2>Usage</h2>
         <p>Include AtariScreen in the &lt;head&gt; element of your web page:</p>
-        <p class="code">&lt;script src="AtariScreen.mini.js" language="Javascript" type="text/javascript"&gt;&lt;/script&gt;</p>
+        <p class="code">&lt;script src="es6-js/AtariScreen-es6.mini.js" language="Javascript" type="text/javascript"&gt;&lt;/script&gt;</p>
         <p>In your javascript code, instantiate an AtariScreen object, passing in the screen mode, an HTML element to attach the screen to, and an ID name for the object.</p>
         <p class="code">
             <span class="commented">// Locate "&lt;div id="demo_placeholder" ...&gt; element in web page</span><br/>
@@ -339,6 +364,7 @@
             <li>data = Degas Elite file in an ArrayBuffer object</li>
         </ul>
         <p>This can process any .P?? format Degas Elite file. By default, it sets the graphics mode according to the file header, and sets the screen palette to the values in the picture file. (This will be reflected the next time the "Display" method is called.)</p>
+        <p>Any running colour cycling is stopped. The <i>cycles</i> property is replaced with the file's colour cycling info, or emptied if the file has none. Truncated compressed files throw a <i>RangeError</i>.</p>
         <h3>ExtractPalette(dv, position)</h3>
         <p>Extract a palette from a DataView of an ArrayBuffer, and set the AtariScreen palette accordingly.</p>
         <ul>
@@ -357,24 +383,25 @@
             <li>dv = DataView of ArrayBuffer containing compressed bitmap information</li>
             <li>position = position in ArrayBuffer</li>
         </ul>
-        <h3>StartCycle(cycle_index, start_animation)</h3>
-        <p>Initialise colour cycling</p>
+        <h3>StartCycle(cycle_id, start_animation)</h3>
+        <p>Initialise colour cycling. Returns <i>true</i> if successful, or <i>false</i> if there's no such cycle, its direction is 0, or its colour range is outside the palette.</p>
         <ul>
             <li>cycle_id = index of colour cycling animation (0-3)</li>
             <li>start_animation (optional) = true if starting animation interrupt (default is false)</li>
         </ul>
-        <h3>StartCycleAnimation(cycle_index)</h3>
-        <p>Start colour cycling animation interrupt</p>
+        <h3>StartCycleAnimation(cycle_id)</h3>
+        <p>Start colour cycling animation. This calls <i>StartCycle</i> first if needed, and calling it again while the cycle is already animating does nothing. Returns <i>cycle_id</i> if successful, or <i>-1</i> otherwise.</p>
+        <p>All running cycles share a single <i>requestAnimationFrame</i> loop. Each cycle steps at its own <i>delay</i>, and the screen is redrawn at most once per frame.</p>
         <ul>
             <li>cycle_id = index of colour cycling animation (0-3)</li>
         </ul>
-        <h3>GetNextCycle(cycle_index)</h3>
-        <p>Execute next step of colour cycling</p>
+        <h3>GetNextCycle(cycle_id)</h3>
+        <p>Execute next step of colour cycling. Returns <i>true</i> if successful, or <i>false</i> if the cycle isn't on.</p>
         <ul>
             <li>cycle_id = index of colour cycling animation (0-3)</li>
         </ul>
-        <h3>StopCycle(cycle_index)</h3>
-        <p>Stop colour cycling. If the animation interrupt is running, this will be stopped.</p>
+        <h3>StopCycle(cycle_id)</h3>
+        <p>Stop colour cycling. If the animation is running, it will be stopped. Only this cycle's colour range is restored, so any other running cycles carry on. Returns <i>true</i> if successful, or <i>false</i> if the cycle wasn't on.</p>
         <ul>
             <li>cycle_id = index of colour cycling animation (0-3)</li>
         </ul>
@@ -397,13 +424,17 @@
             <li><strong>right_colour</strong> - ending colour index of the animation</li>
             <li><strong>direction</strong> - direction of the animation (-1 = left, 0 = off, 1 = right)</li>
             <li><strong>delay</strong> - delay of the animation in 1/1000ths of second</li>
+            <li><strong>on</strong> - <i>[Set by AtariScreen]</i> whether the cycle has been started</li>
+            <li><strong>animating</strong> - <i>[Set by AtariScreen]</i> whether the cycle animation is running</li>
         </ul>
+        <p>You can add your own cycles by pushing objects with the first four properties onto this array; the rest are filled in when the cycle is started.</p>
         <h3>scale</h3>
         <p>Whether to automatically scale the AtariScreen image or not.</p>
         <h3>canvas</h3>
         <p><strong>[Read only]</strong> The HTML5 canvas element used by the AtariScreen object</p>
         <h3>mode</h3>
         <p><strong>[Read only]</strong> The current screen mode of AtariScreen object</p>
+        <p><em>Note: in the pure-js version before v0.6, mode, planes, width, height and ready were functions (eg <i>screen.mode()</i>). They are now properties in both versions.</em></p>
         <h3>planes</h3>
         <p><strong>[Read only]</strong> The number of bitmap planes used.</p>
         <h3>width</h3>
@@ -419,7 +450,7 @@
         <p>Select an Atari picture file (.P??) to view in the AtariScreen below. There are demo pictures within <em>extras/demo_pictures</em></p>
         <p><input type="checkbox" checked="checked" id="autoscale"/> Autoscale image?</p>
         <input type="file" id="files" name="files[]" /> <i><span id="pic-info1">Programmatically generated test card.</span></i>
-		<p><a href="#" id="download">Open in a new window</a> as a downloadable PNG file.</p>
+		<p><a href="#" id="download" target="_blank">Open in a new window</a> as a downloadable PNG file.</p>
         <div id="test"></div>
         <h3>Colour Cycling</h3>
         <p>Select an Atari picture file (.P??) from <em>extras/cycle_demo</em> folder to view in the AtariScreen below.</p>

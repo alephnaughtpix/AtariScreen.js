@@ -2,9 +2,28 @@
 
 ## A Javascript and HTML5 library for emulating the bit plane screen of an Atari 16/24 bit computer.
 
-### Current version: v0.5 (2023-05-08)
+### Current version: v0.6 (2026-12-14)
 
 ## Updates
+
+### v0.6 (2026-12-14)
+
+Applies to both the ES6 and pure-js versions.
+
+* **Faster display**: `Display()` is roughly 3-4x faster. The canvas is no longer resized/cleared every frame, the image buffer is reused, pixels are written as single 32 bit values, and the bit plane decoding has a dedicated loop for each graphics mode.
+* **Colour cycling rewritten**: all cycles share one `requestAnimationFrame` loop, so the screen is redrawn at most once per frame.
+* Bug fixes:
+  * `StopCycle` no longer throws a `ReferenceError` (ES6), and no longer breaks the `pixel_palette` property (pure-js).
+  * Cycling methods no longer crash on pictures without colour cycling info, or with invalid cycle ids; they return `false` / `-1` instead.
+  * Cycling now starts from the correct position (`left_colour`, not 0).
+  * Running more than one cycle at once works: starting a second cycle no longer saves an already-cycled palette, and stopping a cycle only restores its own colour range.
+  * Calling `StartCycleAnimation` twice no longer leaks a timer that can't be stopped. It also calls `StartCycle` itself if needed.
+  * Loading a picture or changing mode stops any running cycling, and clears the old cycle info if the new picture has none.
+  * Removed the ES6 getters/setters that would have recursed infinitely.
+  * pure-js: `cycles` now reflects cycle info loaded from a file (previously it went stale).
+  * Corrupt or truncated compressed pictures throw a `RangeError` instead of reading past the end of the data.
+* **Breaking change (pure-js only)**: `width`, `height`, `planes`, `mode` and `ready` are now properties rather than functions (eg `screen.width` instead of `screen.width()`), matching the ES6 version and the demo.
+* Minified files are now built with [Terser](https://terser.org).
 
 ### v0.5 (2023-05-08)
 
@@ -54,10 +73,11 @@ emulated on the HTML Canvas.
 
 ## Files
 
-* `AtariScreen-es6.mini.js` - minified version of the ES6 Javascript version of AtariScreen. This is best version to use for websites.
-* `AtariScreen-es6.js` - ES6 Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
-* `pure-js/AtariScreen.mini.js` - minified version of the pure Javascript version of AtariScreen. This is best version to use for websites.
-* `pure-js/AtariScreen.js` - the full source code for the pure Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
+* `es6-js/AtariScreen-es6.mini.js` - minified version of the ES6 Javascript version of AtariScreen. This is best version to use for websites.
+* `es6-js/AtariScreen-es6.js` - ES6 Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
+* `pure-js/AtariScreen-purejs.mini.js` - minified version of the pure Javascript version of AtariScreen. This is best version to use for websites.
+* `pure-js/AtariScreen-purejs.js` - the full source code for the pure Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
+* `package.json` - build script for the minified files.
 * `readme.html` - this file!
 * `extras/demo.js` - source code for the demo at the bottom of this page
 * `extras/main.css` - CSS file for this page

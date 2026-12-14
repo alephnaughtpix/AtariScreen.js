@@ -1,5 +1,18 @@
 
 var testScreen, testScreen2;
+var downloadURL = null;     // Blob URL currently used by the download link
+
+// Point the download link at a PNG of the screen.
+//
+// A Blob URL is used rather than canvas.toDataURL(), because browsers block
+// pages from opening data: URLs in a new tab (the tab stays blank until refreshed).
+function update_download_link(screen) {
+    screen.canvas.toBlob(function (blob) {
+        if (downloadURL) URL.revokeObjectURL(downloadURL);    // Free the previous picture
+        downloadURL = URL.createObjectURL(blob);
+        document.getElementById('download').href = downloadURL;
+    }, 'image/png');
+}
 var animationLoaded = false;
 var postback = false;
 
@@ -18,7 +31,7 @@ function initTest() {
             testScreen.screen_memory[i + 3] = 255;
         }
         testScreen.Display();
-        document.getElementById('download').href = testScreen.canvas.toDataURL();
+        update_download_link(testScreen);
         // Event listener for load file button
         document.getElementById('files').addEventListener('change', load_file, false);
         
@@ -87,7 +100,7 @@ function load_file(evt) {
             testScreen.scale = (document.getElementById('autoscale').checked);
             testScreen.ExtractDegasElite(reader.result);
             testScreen.Display();
-            document.getElementById('download').href = testScreen.canvas.toDataURL();
+            update_download_link(testScreen);
             document.getElementById('pic-info1').innerHTML = testScreen.width + ' x ' + testScreen.height + ', ST(E) mode ' + testScreen.mode + ', ' + testScreen.palette.length + ' colours';
         };
     })(f);

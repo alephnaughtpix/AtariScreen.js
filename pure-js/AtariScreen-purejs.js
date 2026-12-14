@@ -1,4 +1,4 @@
-﻿/* AtariScreen v0.43 (2016-02-20)
+﻿/* AtariScreen v0.6 (2026-12-14)
  *
  * Emulate bit plane screen on an Atari 16/24 bit computer.
  *
@@ -39,33 +39,52 @@ function AtariScreen(mode, element, name, autoscale) {
         screen_planes,
         scaleX, 
         scaleY,
-        defaultPalette;
+        defaultPalette,
+        image_data,             // Reusable ImageData for the off-screen canvas
+        pixels,                 // Uint32Array view onto image_data (one element per pixel)
+        canvas_scale,           // Value of 'scale' the canvas was last set up for
+        animation_frame = 0;    // requestAnimationFrame id of the colour cycling loop (0 = not running)
 
     // Initialise private variables
     var scale = autoscale;
     var ready = true;
     var screen_memory = new Uint16Array(16000);
-    var colour_cycles = new Array();
+    var colour_cycles = [];
+    var rgba = new Uint32Array(16);     // Packed RGBA value for each palette entry
+    restore_palette = [];
+
+    // Lookup for "#RRGGBB" values (a 0-F component doubled up)
+    var HEX = ['00', '11', '22', '33', '44', '55', '66', '77', '88', '99', 'aa', 'bb', 'cc', 'dd', 'ee', 'ff'];
+
+    // Is this platform little endian? (Determines byte order of packed RGBA pixels)
+    var LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
     
     // Set up canvas
     var canvas = element.appendChild(document.createElement('canvas'));
     canvas.id = name;
     canvas.width = 640;
     canvas.height = 400;
+    var context = canvas.getContext('2d');
 
-    // Set up read only properties
-    this.width = function () { return screen_width; };
-    this.height = function () { return screen_height; };
-    this.planes = function () { return screen_planes; };
-    this.mode = function () { return screen_mode; };
-    this.ready = function () { return ready; };
+    // Set up off-screen buffer canvas at native resolution
+    var buffer_canvas = document.createElement('canvas');
+    var buffer_context = buffer_canvas.getContext('2d');
 
     // Set up read/write properties
-    this.cycles = colour_cycles;
     this.canvas = canvas;
-    // The above properties are objects so they're automatically passed by reference. 
-    // However, the following can only be passed by value, so here's a get/set for it.
+    // The following are get/set so they always reflect the current internal values
+    // (width, height, planes, mode and ready are read only, as in the ES6 version)
     Object.defineProperties(this, {
+        "width":  { get: function () { return screen_width; } },
+        "height": { get: function () { return screen_height; } },
+        "planes": { get: function () { return screen_planes; } },
+        "mode":   { get: function () { return screen_mode; } },
+        "ready":  { get: function () { return ready; } },
+        "cycles":
+            {
+                get: function () { return colour_cycles; },
+                set: function (val) { colour_cycles = val; }
+            },
     	"scale":
 	        {
 	            get: function () { return scale; },
@@ -130,28 +149,96 @@ function AtariScreen(mode, element, name, autoscale) {
         canvas.style.visibility = 'hidden';
     }
 
-    /* Set up canvas for AtariScreen */
+    /* Set up canvas for AtariScreen
+     *
+     * Resizing a canvas clears it and resets its state, so this is only done
+     * when the graphics mode or the 'scale' property changes - not every frame.
+     */
     function setupCanvas() {
-        // Get the canvas set up
-        var context = canvas.getContext('2d');
+        // Off-screen buffer is always at the native ST(E) resolution
+        if (!image_data || image_data.width !== screen_width || image_data.height !== screen_height) {
+            buffer_canvas.width = screen_width;
+            buffer_canvas.height = screen_height;
+            image_data = buffer_context.createImageData(screen_width, screen_height);
+            pixels = new Uint32Array(image_data.data.buffer);
+        }
         if (scale) {                                // If we're doing autoscaling
             canvas.width = 640;                     // make sure canvas is full size 
             canvas.height = 400;
-            context.setTransform(1, 0, 0, 1, 0, 0); // Reset scaling
-            context.scale(scaleX, scaleY);          // Set scaling to the ST(E) graphics mode
-            context.imageSmoothingEnabled = false;  // Switch off interpolation
         } else {
             canvas.width = screen_width;            // Otherwise set canvas to actual screen dimensions
             canvas.height = screen_height;
         }
+        context.imageSmoothingEnabled = false;      // Switch off interpolation (reset by resizing)
+        canvas_scale = scale;
         return context;                             // Return canvas context
     }
 
     /* Initialise blank AtariScreen */
     function initialiseScreen() {
-        var context = setupCanvas();                            // Set the canvas up
+        setupCanvas();                                          // Set the canvas up
         context.fillStyle = canvas_palette[0];                  // Get background colour
-        context.fillRect(0, 0, screen_width, screen_height);    // Fill screen with background colour
+        context.fillRect(0, 0, canvas.width, canvas.height);    // Fill screen with background colour
+    }
+
+    /* Get colour cycle info, or null if the id is invalid / there's no such cycle */
+    function getCycle(cycle_id) {
+        if ((cycle_id >= 0) && (cycle_id <= 3))
+            return colour_cycles[cycle_id] || null;
+        return null;
+    }
+
+    /* Check a cycle's colour range lies inside the palette */
+    function validRange(cycle_info) {
+        var left = cycle_info.left_colour, right = cycle_info.right_colour;
+        return (left >= 0) && (left <= right) && (right < pixel_palette.length);
+    }
+
+    /* Is any colour cycle currently on? */
+    function anyCycleOn() {
+        for (var i = 0; i < colour_cycles.length; i++)
+            if (colour_cycles[i] && colour_cycles[i].on) return true;
+        return false;
+    }
+
+    /* Stop all colour cycling (used when the mode/palette is reset) */
+    function stopAllCycles() {
+        for (var i = 0; i < colour_cycles.length; i++)
+            if (colour_cycles[i]) { colour_cycles[i].on = false; colour_cycles[i].animating = false; }
+        if (animation_frame) {
+            cancelAnimationFrame(animation_frame);
+            animation_frame = 0;
+        }
+    }
+
+    /* Single animation loop shared by all colour cycles.
+     *
+     * Each animating cycle is stepped when its own delay has elapsed, and the
+     * screen is redrawn at most once per frame.
+     */
+    function animate(now) {
+        var changed = false, running = false;
+        for (var i = 0; i < colour_cycles.length; i++) {
+            var c = colour_cycles[i];
+            if (!c || !c.animating) continue;
+            running = true;
+            if (now >= c.next_time) {
+                GetNextCycle(i);
+                var delay = Math.max(c.delay, 1);
+                c.next_time += delay;
+                if (c.next_time < now) c.next_time = now + delay;   // Fallen behind (e.g. tab hidden): resync
+                changed = true;
+            }
+        }
+        if (changed) Display();
+        animation_frame = running ? requestAnimationFrame(animate) : 0;
+    }
+
+    // Pack R,G,B into a 32 bit value that is stored as bytes R,G,B,255 in ImageData
+    function pack(r, g, b) {
+        return LITTLE_ENDIAN
+            ? ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0
+            : ((r << 24) | (g << 16) | (b << 8) | 255) >>> 0;
     }
 
     // END OF PRIVATE METHODS :::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
@@ -172,6 +259,7 @@ function AtariScreen(mode, element, name, autoscale) {
     function SetMode(newmode) {
         newmode = (typeof newmode === "undefined") ? 0 : newmode; // If undefined, set to lores
         newmode = ((0 > newmode) || (newmode > 2)) ? 0 : newmode; // If outside range, set to lores
+        stopAllCycles();                                          // Palette is reset, so stop any cycling
         switch (newmode) {
         case 0:
             // ST lo-res
@@ -223,39 +311,43 @@ function AtariScreen(mode, element, name, autoscale) {
     function Display() {
         if (ready) {
             ready = false;
-            // Get the canvas set up
-            var context = setupCanvas();
-            var canvasData = context.createImageData(screen_width, screen_height);
-            // Now initialise the variables need for our calculations
-            var length = (screen_memory.length / screen_planes);
-            var memory_pointer = 0;
-            var start_plane = 0;
-            var word_length = 16 - 1;
-            var i, j, k, l, pixel_colour, mask;
-            // Set up a temporary buffer for the plane data for a 16 pixel area
-            var plane_data = new Array(screen_planes);
-            // Now we start going through the screen buffer (array of words)
-            for (i = 0; i < length; i++) {
-                // Get the planar data for a 16 pixel length of screen
-                for (k = 0; k < screen_planes; k++)
-                    plane_data[k] = screen_memory[start_plane++];
-                // Now we have the plane data for a 16 pixel area, start
-                // iterating over each of the 16 pixels.
-                for (j = word_length; j > -1; --j) {            // Starting with the last plane, the HSB of the colour value of the pixel, and going downwards...
-                    pixel_colour = 0;                           // Initialise pixel colour value
-                    mask = (1 << j);
-                    for (l = 0; l < screen_planes; l++)         // Iterate over each of the planes
-                        if (plane_data[l] & mask)               // If the masked pixel exists in plane data
-                            pixel_colour += 1 << l;             // Add the plane's binary digit value to the pixel colour value
-                    canvasData.data[memory_pointer++] = pixel_palette[pixel_colour][0];     // Copy RGB of pixel to canvas memory
-                    canvasData.data[memory_pointer++] = pixel_palette[pixel_colour][1];
-                    canvasData.data[memory_pointer++] = pixel_palette[pixel_colour][2];
-                    canvasData.data[memory_pointer++] = 255;    // Pixel is fully opaque
-                }
+            // Only reconfigure the canvas if the 'scale' setting has changed
+            if (canvas_scale !== scale) setupCanvas();
+            // Pack the display palette into 32 bit RGBA values, so each pixel is a single write
+            var i;
+            for (i = 0; i < pixel_palette.length; i++)
+                rgba[i] = pack(pixel_palette[i][0], pixel_palette[i][1], pixel_palette[i][2]);
+            var mem = screen_memory, pix = pixels, pal = rgba;
+            var length = pix.length >> 4;                   // Number of 16 pixel blocks
+            var p = 0, m = 0, j, a, b, c, d;
+            // For each 16 pixel block, the colour index of each pixel is built from 1 bit
+            // of each plane word (bit 15 = leftmost pixel). A separate loop for each plane
+            // count avoids an inner loop per pixel.
+            switch (screen_planes) {
+                case 4:
+                    for (i = 0; i < length; i++) {
+                        a = mem[m]; b = mem[m + 1]; c = mem[m + 2]; d = mem[m + 3]; m += 4;
+                        for (j = 15; j >= 0; j--)
+                            pix[p++] = pal[((a >> j) & 1) | (((b >> j) & 1) << 1) | (((c >> j) & 1) << 2) | (((d >> j) & 1) << 3)];
+                    }
+                    break;
+                case 2:
+                    for (i = 0; i < length; i++) {
+                        a = mem[m]; b = mem[m + 1]; m += 2;
+                        for (j = 15; j >= 0; j--)
+                            pix[p++] = pal[((a >> j) & 1) | (((b >> j) & 1) << 1)];
+                    }
+                    break;
+                default:
+                    for (i = 0; i < length; i++) {
+                        a = mem[m++];
+                        for (j = 15; j >= 0; j--)
+                            pix[p++] = pal[(a >> j) & 1];
+                    }
             }
-            context.putImageData(canvasData, 0, 0);
-            if (scale)
-                context.drawImage(canvas, 0, 0);
+            // Render at native resolution, then copy (scaled if required) to the visible canvas
+            buffer_context.putImageData(image_data, 0, 0);
+            context.drawImage(buffer_canvas, 0, 0, canvas.width, canvas.height);
             ready = true;
         }
         return ready;
@@ -273,9 +365,10 @@ function AtariScreen(mode, element, name, autoscale) {
         restore_palette = new Array(length);        // Backup palette
         for (var i = 0; i < length; i++)            // Set palette values
             SetPaletteValue(i, newpalette[i]);
-        this.palette = palette;						// Relink to property
-        this.pixel_palette = pixel_palette;						// Relink to property
-        this.canvas_palette = canvas_palette;						// Relink to property
+        if (anyCycleOn())                           // If cycling, the new palette becomes the backup
+            for (i = 0; i < length; i++)
+                restore_palette[i] = pixel_palette[i].slice();
+        // (Properties are getters onto these variables, so no relinking is needed)
     };
 
     /* Convert ST(E) colour register value to HTML5 colour value.
@@ -287,29 +380,26 @@ function AtariScreen(mode, element, name, autoscale) {
     * Where R,G,B = ST colour value
     *   and r,g,b = least significant bit of STE colour value
     *
-    * This extracts the hex values 0-F for each of the R,G,B components
-    * and then "multiplies by 0x0B" to get 0-FF for each.
-    *
-    * It's not super-accurate, but at this level of colour resolution 
-    * it's not really needed.
+    * This extracts the values 0-F for each of the R,G,B components
+    * and then multiplies by 0x11 to get 0-FF for each (eg 0xA -> 0xAA).
     * 
     * Result as string "#RRGGBB" 
     */
     function SetPaletteValue(colour, value) {
-        // & 00000RRR00000000 >> 7  = RRR0 } = RRRr -> hex 0-F
+        // & 00000RRR00000000 >> 7  = RRR0 } = RRRr -> 0-F
         // & 0000r00000000000 >> 11 = 000r }
-        var red = (((value & 0x700) >> 7) + ((value & 0x800) >> 11)).toString(16);
-        // & 000000000GGG0000 >> 3  = GGG0 } = GGGg -> hex 0-F
+        var red = ((value & 0x700) >> 7) | ((value & 0x800) >> 11);
+        // & 000000000GGG0000 >> 3  = GGG0 } = GGGg -> 0-F
         // & 00000000g0000000 >> 7  = 000g }
-        var green = (((value & 0x70) >> 3) + ((value & 0x80) >> 7)).toString(16);
-        // & 0000000000000BBB << 1  = BBB0 } = BBBb -> hex 0-F
+        var green = ((value & 0x70) >> 3) | ((value & 0x80) >> 7);
+        // & 0000000000000BBB << 1  = BBB0 } = BBBb -> 0-F
         // & 000000000000b000 >> 3  = 000b }
-        var blue = (((value & 7) << 1) + ((value & 8) >> 3)).toString(16);
-        // Convert components to "#RRGGBB" value
+        var blue = ((value & 7) << 1) | ((value & 8) >> 3);
         palette[colour] = value;
-        canvas_palette[colour] = '#' + red + red + green + green + blue + blue;
-        // Add to pixel RGB palette for createImage display method
-        pixel_palette[colour] = [parseInt(red + red, 16), parseInt(green + green, 16), parseInt(blue + blue, 16)];
+        // Convert components to "#RRGGBB" value
+        canvas_palette[colour] = '#' + HEX[red] + HEX[green] + HEX[blue];
+        // Add to pixel RGB palette for display method
+        pixel_palette[colour] = [red * 0x11, green * 0x11, blue * 0x11];
     };
 
     /* Extract Degas Elite file to AtariScreen object
@@ -336,8 +426,8 @@ function AtariScreen(mode, element, name, autoscale) {
 
         // Degas Elite files differ from earlier Degas files in that they have a list of 4 colour cycling
         // definitions at the end, so now this is checked for. 
-        if ((data.byteLength - position) == 32) {           // If there's colour animation info at the end
-            colour_cycles = new Array();                    // Reset colour animations list
+        colour_cycles = [];                                 // Reset colour animations list
+        if ((data.byteLength - position) >= 32) {           // If there's colour animation info at the end
             for (var i = 0; i < 4; i++) {                   // For each of the 4 animation slots
                 var colour_animation = new Object();        // Create the animation object
                 colour_animation.left_colour = dv.getUint16(position + (i * 2));        // Left (start) colour
@@ -352,16 +442,16 @@ function AtariScreen(mode, element, name, autoscale) {
                     ((128 - // Value taken from 128
                         dv.getUint16(position + (i * 2) + 24)   // Get value
                     ) * 1000) / 60);                            // Convert 1/60ths to 1/1000ths second
-                colour_animation.position = 0;                  // Reset position of cycling to start
+                colour_animation.position = colour_animation.left_colour;   // Reset position of cycling to start
                 colour_animation.length = (
-                	colour_animation.right_colour - colour_animation.left_colour
-                	) + 1; 										// Get length of cycle range
-                colour_animation.on = false;					// Rest animation flags;
+                    colour_animation.right_colour - colour_animation.left_colour
+                    ) + 1;                                      // Get length of cycle range
+                colour_animation.on = false;                    // Reset animation flags;
                 colour_animation.animating = false;
                 colour_cycles.push(colour_animation);           // Add animation to the list
             }
-            this.cycles = colour_cycles;						// Relink info to property
         }
+        // ('cycles' property is a getter onto colour_cycles, so no relinking is needed)
     };
 
     /* Extract palette information
@@ -389,9 +479,10 @@ function AtariScreen(mode, element, name, autoscale) {
     * Returns the length of the data
     */
     function ExtractPlanarScreen(dv, position) {
-        var length = screen_memory.length;              // Get screen memory length (usually 16000 words)
+        var mem = screen_memory;
+        var length = mem.length;                        // Get screen memory length (usually 16000 words)
         for (var i = 0; i < length; i++) {              // Copy from ArrayBuffer to AtariScreen buffer
-            screen_memory[i] = dv.getUint16(position);
+            mem[i] = dv.getUint16(position);
             position += 2;                              // Move to next word
         }
         return position;                                // Return length of data
@@ -417,51 +508,55 @@ function AtariScreen(mode, element, name, autoscale) {
     * If x = control byte:
     * # x <  0 - copy next byte (-x + 1) times into buffer
     * # x >= 0 - copy next (x + 1) bytes into buffer.
+    *
+    * The planes of a scanline are stored one after the other, so a whole
+    * scanline (160 bytes) is decoded in one go. Runs are clipped so that
+    * malformed data can't overflow the scanline, and truncated data throws
+    * a RangeError.
     */
     function ExtractRLEData(dv, position) {
         var pic_bytewidth = 160;                                // Width of scanline in bytes
-        var sl_bytewidth = (pic_bytewidth / screen_planes);     // Width of scanline for single plane in bytes
+        var planes = screen_planes;
+        var sl_bytewidth = (pic_bytewidth / planes);            // Width of scanline for single plane in bytes
         var sl_looplength = (sl_bytewidth / 2);                 // Width of scanline for single plane in words
+        var src = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);  // Byte view of the file data
+        var src_length = src.length;
+        var scanline = new Uint8Array(pic_bytewidth);           // Set up scanline buffer 
+        var mem = screen_memory;
         var i, j, k,                                            // Set up loop variables
             buffer_pointer,                                     // Pointer to scanline buffer
-            decoded_length,                                     // Length of data packet when decoded
             control_byte,                                       // Variable for control byte
-            size;                                               // Size of compressed data
-        var scanline_buffer = new ArrayBuffer(pic_bytewidth);   // Set up scanline buffer 
-        var sl_dv = new DataView(scanline_buffer);              // Set up view for scanline buffer
+            size,                                               // Size of decoded data
+            offset;
         var screen_pointer = 0;                                 // Set pointer to start of output screen buffer                
-        for (i = 0; i < screen_height; i++) {       // Do for each scan line...
-            buffer_pointer = 0;                     // Go to start of scanline buffer
-            for (j = 0; j < screen_planes; j++) {   // Decode data for each plane
-                decoded_length = 0;
-                while (decoded_length < sl_bytewidth) {         // Decode until a scanlines worth of data for a plane is complete
-                    control_byte = dv.getUint8(position++);     // Get control byte (8 bit 2's complement signed)
-                    if ((control_byte & 0x80) > 0) {            // If sign bit set... -> PACKED DATA    
-                        size = (256 - control_byte) + 1;        // Get size of unpacked data
-                        control_byte = dv.getUint8(position++); // Get next byte- this is the packed data
-                        for (k = 0; k < size; k++) {            // Copy this byte for the size of the unpacked data
-                            sl_dv.setUint8(buffer_pointer++, control_byte);
-                            decoded_length++;
-                        }
-                    } else {                                    // If sign bit not set... -> UNPACKED DATA
-                        control_byte++;                         // Get number of bytes to copy
-                        for (k = 0; k < control_byte; k++) {    // Copy them to the scanline buffer
-                            sl_dv.setUint8(buffer_pointer++, dv.getUint8(position++));
-                            decoded_length++;
-                        }
-                    }
+        for (i = 0; i < screen_height; i++) {                   // Do for each scan line...
+            buffer_pointer = 0;                                 // Go to start of scanline buffer
+            while (buffer_pointer < pic_bytewidth) {            // Decode until a scanline's worth of data is complete
+                if (position >= src_length)
+                    throw new RangeError('AtariScreen: compressed picture data is truncated');
+                control_byte = src[position++];                 // Get control byte (8 bit 2's complement signed)
+                if (control_byte & 0x80) {                      // If sign bit set... -> PACKED DATA    
+                    size = buffer_pointer + Math.min((256 - control_byte) + 1, pic_bytewidth - buffer_pointer);
+                    control_byte = src[position++];             // Get next byte- this is the packed data
+                    while (buffer_pointer < size)               // Repeat it for the size of the unpacked data
+                        scanline[buffer_pointer++] = control_byte;
+                } else {                                        // If sign bit not set... -> UNPACKED DATA
+                    size = buffer_pointer + Math.min(control_byte + 1, pic_bytewidth - buffer_pointer);
+                    k = position + control_byte + 1;            // Position after the literal bytes
+                    while (buffer_pointer < size)               // Copy them to the scanline buffer
+                        scanline[buffer_pointer++] = src[position++];
+                    position = k;
                 }
             }
             // Now we have depacked the scanline, copy it to interleaved bitmap data in the screen buffer.
-            buffer_pointer = 0;                             // Go back to start of scanline buffer
-            for (j = 0; j < sl_looplength; j++) {           // For each word of the plane data
-                for (k = 0; k < screen_planes; k++)         // For each plane
-                    screen_memory[screen_pointer + k] = sl_dv.getUint16(buffer_pointer + (k * sl_bytewidth)); // Interleave bitmap data into screen buffer
-                buffer_pointer += 2;                        // Next word in scanline buffer
-                screen_pointer += screen_planes;            // Next interleaved bitmap position
+            for (j = 0; j < sl_looplength; j++) {               // For each word of the plane data
+                for (k = 0; k < planes; k++) {                  // For each plane
+                    offset = (k * sl_bytewidth) + (j << 1);
+                    mem[screen_pointer++] = (scanline[offset] << 8) | scanline[offset + 1]; // Big endian word
+                }
             }
         }
-        return position;                                    // Return length of compressed data
+        return position;                                        // Return length of compressed data
     };
 
 
@@ -473,29 +568,23 @@ function AtariScreen(mode, element, name, autoscale) {
     */
     function StartCycle(cycle_id, start_animation) {
         if (start_animation === undefined) start_animation = false; // default = false
-        var success = false;
-        if ((cycle_id >= 0) && (cycle_id <= 3)) {           // Keep within 0-3
-            var cycle_info = colour_cycles[cycle_id];       // Get reference for the colour cycling info    
-            if (cycle_info.direction != 0) {                // Don't bother if there's no direction 
-                var length = pixel_palette.length;          // Get the source palette length
-                restore_palette = new Array(length);        // Create new destination palette to save to
-                for (var i = 0; i < length; i++)            // Back up palette
-                    restore_palette[i] = [
-                        pixel_palette[i][0],
-                        pixel_palette[i][1],
-                        pixel_palette[i][2]
-                    ];
-                cycle_info.position = 0;                    // Reset position of cycling to start
-                cycle_info.length = (
-                	cycle_info.right_colour - cycle_info.left_colour
-                	) + 1; 									// Get length of cycle range
-                cycle_info.on = true;                       // Flag we're ready to start
-                if (start_animation)                        // Start animation interrupt if specified
-                    StartCycleAnimation(cycle_id);
-                success = true;                             // Operation fully successful   
-            }
+        var cycle_info = getCycle(cycle_id);                // Get reference for the colour cycling info (0-3)
+        if (!cycle_info || !cycle_info.direction || !validRange(cycle_info))
+            return false;                                   // Don't bother if there's no cycle, direction or valid range
+        if (!anyCycleOn()) {                                // Back up palette - unless another cycle is already
+            var length = pixel_palette.length;              // running, in which case the backup holds the
+            restore_palette = new Array(length);            // original colours and must be kept
+            for (var i = 0; i < length; i++)
+                restore_palette[i] = pixel_palette[i].slice();
         }
-        return success;
+        cycle_info.position = cycle_info.left_colour;       // Reset position of cycling to start
+        cycle_info.length = (
+            cycle_info.right_colour - cycle_info.left_colour
+            ) + 1;                                          // Get length of cycle range
+        cycle_info.on = true;                               // Flag we're ready to start
+        if (start_animation)                                // Start animation interrupt if specified
+            StartCycleAnimation(cycle_id);
+        return true;                                        // Operation fully successful   
     };
 
     /* Execute next step of colour cycling
@@ -504,95 +593,74 @@ function AtariScreen(mode, element, name, autoscale) {
     * Returns true if successful
     */
     function GetNextCycle(cycle_id) {
-        var success = false;
-        if ((cycle_id >= 0) && (cycle_id <= 3)) {               // Keep within 0-3  
-            var cycle_info = colour_cycles[cycle_id];           // Get reference for the colour cycling info      
-            if (cycle_info.on) {                                // Don't bother if it's not on  
-                var left_reset = cycle_info.left_colour;        // Get left most boundry of cycling
-                var left_start = left_reset;
-                var loop_position = cycle_info.right_colour;    // Get right most boundry of cycling
-                var current_position = cycle_info.position;
-                current_position -= cycle_info.direction;       // Move forward/backward a step in the cycling
-                if (current_position > loop_position)           // If too far left or right, move to the other side
-                    current_position = left_start;
-                if (current_position < left_start)
-                    current_position = loop_position;
-                cycle_info.position = current_position;
-                var length = cycle_info.length;                 // Get length of cycle
-                for (var i = 0; i < length; i++) {
-                    if (current_position > loop_position)       // If we're past the end, go back to the start
-                        current_position = left_reset;
-                    pixel_palette[left_start++] = [             // Copy palette entry to the display palette
-                        restore_palette[current_position][0],
-                        restore_palette[current_position][1],
-                        restore_palette[current_position++][2]
-                    ];
-                }
-                success = true;                                 // Operation fully successful
-            }
+        var cycle_info = getCycle(cycle_id);                // Get reference for the colour cycling info (0-3)
+        if (!cycle_info || !cycle_info.on) return false;    // Don't bother if it's not on  
+        var left = cycle_info.left_colour;                  // Get left most boundary of cycling
+        var right = cycle_info.right_colour;                // Get right most boundary of cycling
+        var current_position = cycle_info.position - cycle_info.direction;  // Move forward/backward a step
+        if (current_position > right)                       // If too far left or right, move to the other side
+            current_position = left;
+        if (current_position < left)
+            current_position = right;
+        cycle_info.position = current_position;
+        var src, dest;
+        for (var i = left; i <= right; i++) {               // Copy rotated range into the display palette
+            if (current_position > right)                   // If we're past the end, go back to the start
+                current_position = left;
+            src = restore_palette[current_position++];
+            dest = pixel_palette[i];                        // Update in place (no new arrays per step)
+            dest[0] = src[0]; dest[1] = src[1]; dest[2] = src[2];
         }
-        return success;
+        return true;                                        // Operation fully successful
     };
 
     /* Start animation interrupt for colour cycling
     * 
     * cycle_id = index of colour cycling animation (0-3)
-    * Returns animation id if successful, -1 otherwise
+    * Returns cycle_id if successful, -1 otherwise
+    *
+    * Calls StartCycle first if needed. All cycles share a single
+    * requestAnimationFrame loop, so the screen is redrawn at most once per
+    * frame however many cycles are running. Calling this twice is harmless.
     */
     function StartCycleAnimation(cycle_id) {
-        var id = -1;                                        // return value will be -1 if unsuccessful  
-        if ((cycle_id >= 0) && (cycle_id <= 3)) {           // Keep within 0-3
-            var cycle_info = colour_cycles[cycle_id];       // Get reference for the colour cycling info
-            if (cycle_info.direction != 0) {                // Don't bother if there's no direction 
-                id = cycle_info.animationId = setInterval(  // Start animation and save id
-                    function() {                        // INTERRUPT FUNCTION: call passes in reference to current AtariScreen object
-                        GetNextCycle(cycle_id);         //   Get next colour cycle
-                        requestAnimFrame(function() {  //   Wait for next frame
-                            Display();                      //   Display new frame
-                        });
-                    },
-                    cycle_info.delay                        // cycle delay
-                );
-                cycle_info.animating = true;   // Set animating flag to true
-            }
+        var cycle_info = getCycle(cycle_id);                // Get reference for the colour cycling info
+        if (!cycle_info || !cycle_info.direction) return -1;            // Don't bother if there's no direction
+        if (!cycle_info.on && !StartCycle(cycle_id)) return -1;         // Make sure cycling is initialised
+        if (!cycle_info.animating) {                        // Don't start it twice
+            cycle_info.next_time = performance.now() + Math.max(cycle_info.delay, 1);
+            cycle_info.animationId = cycle_id;
+            cycle_info.animating = true;                    // Set animating flag to true
+            if (!animation_frame)                           // Start the shared animation loop if not running
+                animation_frame = requestAnimationFrame(animate);
         }
-        return id;      // Return back animation id (if successful) or -1 (if not successful)
+        return cycle_id;                                    // Return id (if successful)
     };
 
     /* Stop colour cycling
     *
     * If the animation interrupt is running, this will be stopped.
+    * Only this cycle's colour range is restored, so other cycles carry on.
     * 
     * cycle_id = index of colour cycling animation (0-3)
     * Returns true if successful
     */
     function StopCycle(cycle_id) {
-        var success = false;
-        if ((cycle_id >= 0) && (cycle_id <= 3)) {           // return value will be -1 if unsuccessful
-            var cycle_info = colour_cycles[cycle_id];       // Get reference for the colour cycling info  
-            if (cycle_info.on) {                            // Don't bother if it's not on
-                if (cycle_info.animating)                   // If the animation interrupt is on, switch it off
-                    clearInterval(cycle_info.animationId);
-                cycle_info.animating = false;
-                var length = restore_palette.length;        // Restore display palette
-                pixel_palette = new Array(length);          // Get the display palette
-                for (var i = 0; i < length; i++)
-                    pixel_palette[i] = [
-                        restore_palette[i][0],
-                        restore_palette[i][1],
-                        restore_palette[i][2]
-                    ];
-                cycle_info.on = false;
-                success = true;                             // Operation fully successful
-            }
-        }
-        return success;
+        var cycle_info = getCycle(cycle_id);                // Get reference for the colour cycling info  
+        if (!cycle_info || !cycle_info.on) return false;    // Don't bother if it's not on
+        cycle_info.animating = false;                       // Animation loop stops itself once nothing is animating
+        for (var i = cycle_info.left_colour; i <= cycle_info.right_colour; i++)
+            if (restore_palette[i]) pixel_palette[i] = restore_palette[i].slice();  // Restore this range
+        cycle_info.position = cycle_info.left_colour;
+        cycle_info.on = false;
+        return true;                                        // Operation fully successful
     };
 
     // END OF PUBLIC METHODS ::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::::
 
 }
 
+// Kept for backwards compatibility (no longer used internally)
 window.requestAnimFrame = (function(){
 	return  window.requestAnimationFrame       || 
 		window.webkitRequestAnimationFrame || 

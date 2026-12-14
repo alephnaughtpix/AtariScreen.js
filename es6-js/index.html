@@ -1,0 +1,34 @@
+<html>
+
+<head>
+    <title>AtariScreen.js ES6 Demo</title>
+    <link rel="stylesheet" type="text/css" href="../extras/main.css" />
+    <script src="AtariScreen-es6.mini.js" language="Javascript" type="text/javascript"></script>
+    <script src="../extras/demo.js" language="Javascript" type="text/javascript"></script>
+</head>
+
+<body onload="initTest();">
+    <div id="header">
+        <h1>AtariScreen</h1>
+        <p><strong>A Javascript and HTML5 library for emulating the bit plane screen of an Atari 16/24 bit
+                computer.</strong></p>
+        <p><em>Current version: <strong>v0.6 (2026-12-14)</strong></em></p>
+    </div>
+    <h2>ES6 Version Demo</h2>
+    <p><em>(Source code <a href="../extras/demo.js" target="_blank">here</a>.)</em></p>
+    <h3>Load and display an ST format picture</h3>
+    <p>Select an Atari picture file (.P??) to view in the AtariScreen below. There are demo pictures within
+        <em>extras/demo_pictures</em></p>
+    <p><input type="checkbox" checked="checked" id="autoscale" /> Autoscale image?</p>
+    <input type="file" id="files" name="files[]" /> <i><span id="pic-info1">Programmatically generated test
+            card.</span></i>
+    <p><a href="#" id="download" target="_blank">Open in a new window</a> as a downloadable PNG file.</p>
+    <div id="test"></div>
+    <h3>Colour Cycling</h3>
+    <p>Select an Atari picture file (.P??) from <em>extras/cycle_demo</em> folder to view in the AtariScreen below.</p>
+    <input type="file" id="files2" name="files2[]" />
+    <div id="test2"></div>
+    <p><input id="cyclingButton" type="button" value="Start Cycling" onclick="toggleDemo2();"></input></p>
+</body>
+
+</html>
