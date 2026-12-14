@@ -6,7 +6,10 @@
   "scripts": {
     "build:es6": "terser es6-js/AtariScreen-es6.js --compress --mangle --keep-classnames --comments false --output es6-js/AtariScreen-es6.mini.js",
     "build:purejs": "terser pure-js/AtariScreen-purejs.js --compress --mangle --comments false --output pure-js/AtariScreen-purejs.mini.js",
-    "build": "npm run build:es6 && npm run build:purejs"
+    "build": "npm run build:es6 && npm run build:purejs",
+    "build:rust": "cd rust && wasm-pack build --target web --release",
+    "test:rust": "cd rust && cargo test",
+    "serve:rust": "node rust/serve.mjs"
   },
   "devDependencies": {
     "terser": "^5.31.0"

@@ -77,7 +77,9 @@ emulated on the HTML Canvas.
 * `es6-js/AtariScreen-es6.js` - ES6 Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
 * `pure-js/AtariScreen-purejs.mini.js` - minified version of the pure Javascript version of AtariScreen. This is best version to use for websites.
 * `pure-js/AtariScreen-purejs.js` - the full source code for the pure Javascript version of AtariScreen. Use this if you're wanting to hack around with the code.
-* `package.json` - build script for the minified files.
+* `rust/` - Rust/WebAssembly version of AtariScreen, with the same API as the ES6 version. See [rust/README.md](rust/README.md).
+* `package.json` - build scripts for the minified files and the WebAssembly version.
+* `web.config` - IIS settings so it serves the demo pictures and `.wasm` files (ignored by other web servers).
 * `readme.html` - this file!
 * `extras/demo.js` - source code for the demo at the bottom of this page
 * `extras/main.css` - CSS file for this page

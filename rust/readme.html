@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<!-- HTML version of rust/README.md -->
+<html>
+    <head>
+        <meta charset="utf-8">
+        <title>AtariScreen.js - Rust/WebAssembly version</title>
+        <link rel="stylesheet" type="text/css" href="../extras/main.css" />
+    </head>
+    <body>
+        <div id="header">
+            <h1>AtariScreen</h1>
+            <p><strong>Rust/WebAssembly version</strong></p>
+            <p><em><a href="../index.html">Back to the main README</a> | <a href="index.html">WebAssembly demo</a></em></p>
+        </div>
+        <p>A Rust port of <i>es6-js/AtariScreen-es6.js</i>, compiled to WebAssembly. It has the same class name, methods and properties, and is tested to produce <strong>identical pixels</strong> to the ES6 version for every sample picture.</p>
+        <hr />
+        <h2>Should I use it?</h2>
+        <p>The ES6 version is already fast, so this is mainly for code quality and reuse rather than speed:</p>
+        <table cellpadding="5" cellspacing="0" border="1">
+            <tr><td></td><td><em>ES6</em></td><td><em>Rust/WebAssembly</em></td></tr>
+            <tr><td><i>Display()</i> (SENIOR1.PC1, Chrome)</td><td>~0.7 ms</td><td>~0.5 ms</td></tr>
+            <tr><td><i>ExtractDegasElite()</i></td><td>~0.22 ms</td><td>~0.22 ms</td></tr>
+            <tr><td>Download size</td><td>6.4 KB (minified)</td><td>53 KB <i>.wasm</i> + 30 KB JS loader</td></tr>
+            <tr><td>Loading</td><td>&lt;script&gt; tag</td><td>ES module + <i>await init()</i>, served over HTTP</td></tr>
+        </table>
+        <hr />
+        <h2>Structure</h2>
+        <p>The source mirrors the sections of the ES6 class:</p>
+        <table cellpadding="5" cellspacing="0" border="1">
+            <tr><td><em>File</em></td><td><em>ES6 equivalent</em></td></tr>
+            <tr><td><i>src/lib.rs</i></td><td>The class: <i>Screen</i> core (plain Rust)</td></tr>
+            <tr><td><i>src/wasm.rs</i></td><td>Constructor, public methods and properties exported to Javascript</td></tr>
+            <tr><td><i>src/modes.rs</i></td><td><i>SetMode</i> mode table and default palettes</td></tr>
+            <tr><td><i>src/palette.rs</i></td><td><i>SetPalette</i>, <i>SetPaletteValue</i>, <i>#hex</i>, <i>#pack</i></td></tr>
+            <tr><td><i>src/display.rs</i></td><td>The bit plane loops in <i>Display()</i></td></tr>
+            <tr><td><i>src/degas.rs</i></td><td><i>ExtractDegasElite</i>, <i>ExtractPalette</i>, <i>ExtractPlanarScreen</i>, <i>ExtractRLEData</i></td></tr>
+            <tr><td><i>src/cycle.rs</i></td><td><i>StartCycle</i>, <i>GetNextCycle</i>, <i>StopCycle</i>, animation stepping</td></tr>
+            <tr><td><i>src/canvas.rs</i></td><td><i>#setup_canvas</i>, <i>#initialise_screen</i>, drawing to the canvas</td></tr>
+        </table>
+        <p>Only <i>canvas.rs</i> and <i>wasm.rs</i> use browser APIs, so everything else is tested natively with <i>cargo test</i>.</p>
+        <hr />
+        <h2>Building</h2>
+        <p>Needs <a target="_blank" href="https://rustup.rs">Rust</a>, the <i>wasm32-unknown-unknown</i> target and <a target="_blank" href="https://rustwasm.github.io/wasm-pack/">wasm-pack</a>:</p>
+        <p class="code">
+            rustup target add wasm32-unknown-unknown<br/>
+            cargo install wasm-pack
+        </p>
+        <p>From the project root:</p>
+        <p class="code">
+            npm run build:rust <span class="commented">// wasm-pack build --target web --release -&gt; rust/pkg/</span><br/>
+            npm run test:rust <span class="commented">&nbsp;// cargo test (native unit + sample picture tests)</span>
+        </p>
+        <hr />
+        <h2>Usage</h2>
+        <p>WebAssembly can't be loaded from <i>file://</i> addresses, so the page must be served over HTTP. To try the demo:</p>
+        <p class="code">npm run serve:rust <span class="commented">// or: node rust/serve.mjs</span></p>
+        <p>Then open <a href="http://localhost:8080/rust/">http://localhost:8080/rust/</a>. The side-by-side comparison with the ES6 version is at <a href="http://localhost:8080/rust/tests/">http://localhost:8080/rust/tests/</a>.</p>
+        <p>If you use your own web server, it must serve <i>.wasm</i> files (as <i>application/wasm</i>), and the demo pictures (<i>.PI?</i> / <i>.PC?</i>). IIS doesn't serve unknown file types, so the project includes a <i>web.config</i> that adds them.</p>
+        <p>In your own page, copy the <i>pkg</i> folder and load it as an ES module:</p>
+        <p class="code">
+            &lt;script type="module"&gt;<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;import init, { AtariScreen } from './pkg/atari_screen.js';<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;await init();<br/>
+            <br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;const screen = new AtariScreen(0, document.getElementById('demo_placeholder'), 'demo');<br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;<span class="commented">// ... Any screen manipulation goes here ...</span><br/>
+            &nbsp;&nbsp;&nbsp;&nbsp;screen.Display();<br/>
+            &lt;/script&gt;
+        </p>
+        <hr />
+        <h2>Differences from the ES6 version</h2>
+        <p>The methods and their return values are the same. The differences are because Rust can't watch plain Javascript objects for changes:</p>
+        <ul>
+            <li><strong><i>cycles</i> returns copies.</strong> <i>screen.cycles.push({...})</i> has no effect; use <strong><i>AddCycle(left_colour, right_colour, direction, delay)</i></strong> (returns the new cycle id), or assign a whole new array: <i>screen.cycles = [{left_colour: 0, right_colour: 15, direction: 1, delay: 100}]</i>.</li>
+            <li><strong><i>palette</i>, <i>canvas_palette</i>, <i>pixel_palette</i> and <i>default_palette</i> return copies.</strong> Change colours with <i>SetPaletteValue</i> / <i>SetPalette</i>, or assign <i>screen.palette = [...]</i>.</li>
+            <li><strong><i>screen_memory</i> is a live <i>Uint16Array</i> view</strong> of the WebAssembly memory, so writing to it changes the screen, as in the ES6 version. Get it again from <i>screen.screen_memory</i> rather than keeping it for a long time.</li>
+            <li><strong><i>free()</i></strong> releases the screen's memory and stops its animation. Javascript doesn't free WebAssembly objects automatically.</li>
+            <li>Damaged or truncated pictures throw a <i>RangeError</i>, as in the ES6 version.</li>
+        </ul>
+    </body>
+</html>

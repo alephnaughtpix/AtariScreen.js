@@ -481,6 +481,8 @@ function AtariScreen(mode, element, name, autoscale) {
     function ExtractPlanarScreen(dv, position) {
         var mem = screen_memory;
         var length = mem.length;                        // Get screen memory length (usually 16000 words)
+        if (position + (length * 2) > dv.byteLength)    // Check the picture data is all there
+            throw new RangeError('AtariScreen: picture data is truncated');
         for (var i = 0; i < length; i++) {              // Copy from ArrayBuffer to AtariScreen buffer
             mem[i] = dv.getUint16(position);
             position += 2;                              // Move to next word

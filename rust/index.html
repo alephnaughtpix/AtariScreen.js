@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Demo of the Rust/WebAssembly version of AtariScreen.
+     WebAssembly can't load from file://, so serve the project root over HTTP:
+         node rust/serve.mjs
+     then open http://localhost:8080/rust/ -->
+<html>
+    <head>
+        <meta charset="utf-8">
+        <title>AtariScreen.js - WebAssembly demo</title>
+        <link rel="stylesheet" type="text/css" href="../extras/main.css" />
+        <script type="module" src="demo.js"></script>
+    </head>
+    <body>
+        <div id="header">
+            <h1>AtariScreen</h1>
+            <p><strong>Rust/WebAssembly version demo</strong></p>
+            <p><em><a href="../index.html">Back to the main README</a></em></p>
+        </div>
+        <p id="status"><em>Loading WebAssembly...</em></p>
+        <h3>Load and display an ST format picture</h3>
+        <p>Select an Atari picture file (.P??) to view in the AtariScreen below. There are demo pictures within <em>extras/demo_pictures</em></p>
+        <p><input type="checkbox" checked="checked" id="autoscale"/> Autoscale image?</p>
+        <input type="file" id="files" name="files[]" /> <i><span id="pic-info1">Programmatically generated test card.</span></i>
+        <p><a href="#" id="download" target="_blank">Open in a new window</a> as a downloadable PNG file.</p>
+        <div id="test"></div>
+        <h3>Colour Cycling</h3>
+        <p>Select an Atari picture file (.P??) from <em>extras/cycle_demo</em> folder to view in the AtariScreen below.</p>
+        <input type="file" id="files2" name="files2[]" />
+        <div id="test2"></div>
+        <p><input id="cyclingButton" type="button" value="Start Cycling" disabled="disabled" /></p>
+    </body>
+</html>

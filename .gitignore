@@ -6,6 +6,13 @@ node_modules/
 package-lock.json
 
 #################
+## Rust / WebAssembly
+#################
+
+rust/target/
+rust/Cargo.lock
+
+#################
 ## Eclipse
 #################
 

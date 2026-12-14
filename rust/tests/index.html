@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<!-- Compares the Rust/WebAssembly AtariScreen with the ES6 version: identical decoding and
+     pixels for every sample picture, colour cycling, error handling, and timings.
+     Serve the project root over HTTP (WebAssembly can't load from file://), then open
+     http://localhost:8080/rust/tests/
+     The server must serve .wasm and .PI?/.PC? files (for IIS, see web.config in the project root). -->
+<html><head><meta charset="utf-8"><title>AtariScreen Rust vs ES6</title></head><body>
+<div id="host" style="display:none"></div>
+<pre id="out">RUNNING</pre>
+<script src="../../es6-js/AtariScreen-es6.js"></script>
+<script>window.ES6Screen = AtariScreen;</script>
+<script type="module">
+import init, { AtariScreen as RustScreen } from '../pkg/atari_screen.js';
+
+const out = document.getElementById('out'), host = document.getElementById('host');
+const log = [];
+let failures = 0;
+const check = (name, ok, info) => { log.push((ok ? 'PASS ' : 'FAIL ') + name + (info ? ' - ' + info : '')); if (!ok) failures++; };
+const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+const pixels = (s) => { const c = s.canvas; return c.getContext('2d').getImageData(0, 0, c.width, c.height).data; };
+const pal = (s) => s.pixel_palette.map((p) => Array.from(p).join()).join('|');
+const PICTURES = [
+    ['demo_pictures', 'hello.pi1', 0], ['demo_pictures', 'SAD2.PI2', 1], ['demo_pictures', 'MONOMNTl.PI3', 2],
+    ['demo_pictures', 'SENIOR1.PC1', 0], ['cycle_demo', 'CYCLE.PC1', 0],
+];
+
+try {
+    await init();
+    const files = {};
+    for (const [folder, name] of PICTURES) {
+        const url = `../../extras/${folder}/${name}`;
+        const response = await fetch(url);
+        // Some servers (eg IIS) don't serve unknown file types like .PI1 - see web.config
+        if (!response.ok)
+            throw new Error(`Couldn't load ${url}: HTTP ${response.status}. Is the web server set up to serve .PI?/.PC? files?`);
+        files[name] = await response.arrayBuffer();
+    }
+
+    // 1. Identical decoding and rendering for every picture, scaled and unscaled
+    for (const [, name, mode] of PICTURES) {
+        for (const scale of [true, false]) {
+            const e = new ES6Screen(0, host, 'e', scale), r = new RustScreen(0, host, 'r', scale);
+            e.ExtractDegasElite(files[name]); r.ExtractDegasElite(files[name]);
+            e.Display(); r.Display();
+            const t = `${name} scale=${scale}`;
+            check(t + ' screen_memory', same(Array.from(e.screen_memory), Array.from(r.screen_memory)));
+            check(t + ' palette', same(Array.from(e.palette), Array.from(r.palette)));
+            check(t + ' canvas_palette', e.canvas_palette.join() === r.canvas_palette.join());
+            check(t + ' canvas size', e.canvas.width === r.canvas.width && e.canvas.height === r.canvas.height, `${r.canvas.width}x${r.canvas.height}`);
+            check(t + ' pixels', same(pixels(e), pixels(r)));
+            check(t + ' props', r.mode === mode && r.width === e.width && r.height === e.height && r.planes === e.planes && r.ready === true);
+            check(t + ' cycles', r.cycles.length === e.cycles.length);
+            r.free();
+        }
+    }
+
+    // 2. screen_memory writes go straight to the screen (the demo test card)
+    const e = new ES6Screen(0, host, 'e2'), r = new RustScreen(0, host, 'r2');
+    for (const s of [e, r]) {
+        const m = s.screen_memory;
+        for (let i = 0; i < m.length; i += 4) { m[i] = 21845; m[i + 1] = 13107; m[i + 2] = 3855; m[i + 3] = 255; }
+        s.Display();
+    }
+    check('test card via screen_memory', same(pixels(e), pixels(r)));
+
+    // 3. Colour cycling matches the ES6 version step by step
+    const ec = new ES6Screen(0, host, 'ec'), rc = new RustScreen(0, host, 'rc');
+    ec.ExtractDegasElite(files['CYCLE.PC1']); rc.ExtractDegasElite(files['CYCLE.PC1']);
+    const id = ec.cycles.findIndex((c) => c.direction && c.left_colour < c.right_colour);
+    const original = pal(rc);
+    check('StartCycle', ec.StartCycle(id) === true && rc.StartCycle(id) === true);
+    let stepsMatch = true;
+    for (let i = 0; i < 20; i++) { ec.GetNextCycle(id); rc.GetNextCycle(id); if (pal(ec) !== pal(rc)) stepsMatch = false; }
+    check('cycle steps match ES6', stepsMatch);
+    ec.Display(); rc.Display();
+    check('cycled pixels match ES6', same(pixels(ec), pixels(rc)));
+    check('StopCycle restores', rc.StopCycle(id) === true && pal(rc) === original);
+
+    // 4. Safety: no cycles, invalid ids, truncated data
+    const rs = new RustScreen(0, host, 'rs');
+    rs.ExtractDegasElite(files['hello.pi1']);
+    check('no cycles safe', rs.StartCycle(0) === false && rs.StartCycleAnimation(0) === -1 && rs.StopCycle(9) === false && rs.GetNextCycle(-1) === false);
+    let error = null;
+    try { rs.ExtractDegasElite(files['SENIOR1.PC1'].slice(0, 5000)); } catch (ex) { error = ex; }
+    check('truncated file throws RangeError', error instanceof RangeError, String(error));
+
+    // 5. AddCycle + animation loop (the demo's hand made cycle)
+    const ra = new RustScreen(0, host, 'ra');
+    check('AddCycle', ra.AddCycle(0, 15, 1, 20) === 0 && ra.cycles.length === 1);
+    const before = pal(ra);
+    check('StartCycleAnimation', ra.StartCycleAnimation(0) === 0 && ra.StartCycleAnimation(0) === 0 && ra.cycles[0].animating === true);
+    await new Promise((done) => setTimeout(done, 500));
+    check('animation changed palette', pal(ra) !== before);
+    check('StopCycle animation', ra.StopCycle(0) === true && ra.cycles[0].animating === false && pal(ra) === before);
+
+    // 6. Timing
+    for (const [label, Impl] of [['ES6 ', ES6Screen], ['Rust', RustScreen]]) {
+        const s = new Impl(0, host, 't');
+        s.ExtractDegasElite(files['SENIOR1.PC1']); s.Display();
+        let t0 = performance.now();
+        for (let k = 0; k < 200; k++) s.Display();
+        const display = (performance.now() - t0) / 200;
+        t0 = performance.now();
+        for (let k = 0; k < 200; k++) s.ExtractDegasElite(files['SENIOR1.PC1']);
+        const load = (performance.now() - t0) / 200;
+        log.push(`TIME ${label}: Display ${display.toFixed(3)} ms, ExtractDegasElite ${load.toFixed(3)} ms`);
+    }
+} catch (ex) {
+    failures++;
+    log.push('EXCEPTION ' + ex + '\n' + (ex && ex.stack));
+}
+log.push(failures ? 'FAILURES: ' + failures : 'ALL PASSED');
+out.textContent = log.join('\n');
+</script>
+</body></html>
